@@ -45,6 +45,7 @@ npx --yes web-ext lint --source-dir dist/firefox
 - Notification counts disappear from the tab title without an update loop or page freeze.
 - Bell, chat badge, notification filters, metric hiding, and sidebar controls work.
 - Serif, sans-serif, and monospace themes load their bundled fonts.
+- Light and dark Calm themes stay coherent when Firefox/Zen uses the opposite system theme; X default follows the native X theme.
 - Settings update live and persist after reloading the extension and restarting Firefox.
 - Reset restores defaults, and Alt+Shift+M temporarily reveals hidden metrics.
 - X and Twitter pages work across SPA navigation and back/forward navigation.

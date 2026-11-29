@@ -1,5 +1,8 @@
 /* Generated from X's own design tokens. Themes only set --c-* (see themes below). */
-:root[data-calmx-mode], :root[data-calmx-mode] [data-theme] {
+:root[data-calmx-mode],
+:root[data-calmx-mode] [data-theme],
+:root[data-calmx-mode] .light-theme,
+:root[data-calmx-mode] .dark-theme {
   --x-white: var(--c-light) !important;
   --x-black: var(--c-dark) !important;
   --x-white-00: color-mix(in srgb, var(--c-light) 0%, transparent) !important;
@@ -99,7 +102,10 @@
   --default-font-family: var(--c-font) !important;
 }
 
-:root[data-calmx-mode=light], :root[data-calmx-mode=light] [data-theme] {
+:root[data-calmx-mode=light],
+:root[data-calmx-mode=light] [data-theme],
+:root[data-calmx-mode=light] .light-theme,
+:root[data-calmx-mode=light] .dark-theme {
   color-scheme: light;
   --x-bg-alpha-00: #fff0 !important;
   --x-bg-alpha-01: #ffffff03 !important;
@@ -200,7 +206,10 @@
   --x-tooltip-fg: var(--x-white) !important;
 }
 
-:root[data-calmx-mode=dark], :root[data-calmx-mode=dark] [data-theme] {
+:root[data-calmx-mode=dark],
+:root[data-calmx-mode=dark] [data-theme],
+:root[data-calmx-mode=dark] .light-theme,
+:root[data-calmx-mode=dark] .dark-theme {
   color-scheme: dark;
   --x-bg-alpha-00: #0000 !important;
   --x-bg-alpha-01: #00000003 !important;

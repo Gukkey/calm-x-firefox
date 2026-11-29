@@ -7,6 +7,239 @@
   const root = document.documentElement;
   let S = DEFAULTS;
 
+  // X's React theme store reads the night_mode cookie and listens for
+  // x-theme-change. Changing only data-theme updates CSS variables but leaves
+  // generated component styles in the old mode, so drive X's own theme store.
+  const NATIVE_THEME_KEY = 'calmxNativeThemePreference';
+  let nativeThemePreference = null;
+
+  function readNativeThemePreference() {
+    const match = document.cookie.match(/(?:^|; )night_mode=([^;]*)/);
+    let value;
+    try { value = match && decodeURIComponent(match[1]); } catch { /* use the system theme */ }
+    if (value === '0') return 'light';
+    if (value === '1' || value === '2') return 'dark';
+    return 'system';
+  }
+
+  function systemXTheme() {
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function themeDomain() {
+    const host = location.hostname;
+    if (host === 'x.com' || host.endsWith('.x.com')) return '.x.com';
+    if (host === 'twitter.com' || host.endsWith('.twitter.com')) return '.twitter.com';
+    return null;
+  }
+
+  function writeNightMode(preference) {
+    const domain = themeDomain();
+    document.cookie = 'night_mode=; Path=/; Max-Age=0';
+    if (domain) document.cookie = `night_mode=; Domain=${domain}; Path=/; Secure; SameSite=None; Max-Age=0`;
+    if (preference !== 'light' && preference !== 'dark') return;
+
+    const value = preference === 'light' ? '0' : '2';
+    const scope = domain ? `Domain=${domain}; ` : '';
+    document.cookie = `night_mode=${value}; ${scope}Path=/; Secure; SameSite=None; Max-Age=31536000`;
+  }
+
+  function syncXTheme(mode) {
+    if (mode) {
+      if (!nativeThemePreference) {
+        nativeThemePreference = readNativeThemePreference();
+        chrome.storage.local.set({ [NATIVE_THEME_KEY]: nativeThemePreference });
+      }
+      writeNightMode(mode);
+    } else if (nativeThemePreference) {
+      writeNightMode(nativeThemePreference);
+      chrome.storage.local.remove(NATIVE_THEME_KEY);
+      nativeThemePreference = null;
+    }
+
+    const preference = mode || nativeThemePreference || readNativeThemePreference();
+    const theme = preference === 'system' ? systemXTheme() : preference;
+    if (root.dataset.theme !== theme) root.dataset.theme = theme;
+    window.dispatchEvent(new Event('x-theme-change'));
+  }
+
+  // X also generates component CSS with literal neutral colors. Normalize
+  // those neutrals to Calm tokens without depending on generated class names.
+  const SHADOW_THEME_CSS = `
+    [data-calmx-bg="base"] { background-color: var(--c-bg) !important; }
+    [data-calmx-bg="raised"] { background-color: color-mix(in srgb, var(--c-fg) 6%, var(--c-bg)) !important; }
+    [data-calmx-bg="muted"] { background-color: color-mix(in srgb, var(--c-fg) 10%, var(--c-bg)) !important; }
+    [data-calmx-fg="primary"] { color: var(--c-fg) !important; }
+    [data-calmx-fg="secondary"] { color: color-mix(in srgb, var(--c-fg) 68%, var(--c-bg)) !important; }
+    [data-calmx-border="neutral"] { border-color: color-mix(in srgb, var(--c-fg) 14%, var(--c-bg)) !important; }
+    [style*="--chat-accent"] {
+      --chat-accent: var(--c-accent) !important;
+      --chat-creator-bubble: var(--c-accent) !important;
+      --color-brand: var(--c-accent) !important;
+      --ring: var(--c-accent) !important;
+      --accent: color-mix(in srgb, var(--c-accent) 18%, var(--c-bg)) !important;
+      --accent-foreground: var(--c-fg) !important;
+    }
+  `;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = colorCanvas.height = 1;
+  const colorContext = colorCanvas.getContext('2d', { willReadFrequently: true });
+  const colorCache = new Map();
+  const shadowObservers = new WeakMap();
+  let colorPending = new Set(), colorFullPending = false, colorQueued = false;
+  let lastColorTheme = '', lastColorPath = location.pathname + location.search;
+
+  function parseColor(value) {
+    if (colorCache.has(value)) return colorCache.get(value);
+    let result = null;
+    if (colorContext) {
+      try {
+        colorContext.clearRect(0, 0, 1, 1);
+        colorContext.fillStyle = 'rgba(0, 0, 0, 0)';
+        colorContext.fillStyle = value;
+        colorContext.fillRect(0, 0, 1, 1);
+        const data = colorContext.getImageData(0, 0, 1, 1).data;
+        result = { r: data[0], g: data[1], b: data[2], a: data[3] / 255 };
+      } catch { /* unsupported color syntax */ }
+    }
+    if (!result) {
+      const match = /^rgba?\(([^)]+)\)$/i.exec(value);
+      if (match) {
+        const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+        if (parts.length >= 3 && !parts.slice(0, 3).some(Number.isNaN)) {
+          result = { r: parts[0], g: parts[1], b: parts[2], a: parts[3] ?? 1 };
+        }
+      }
+    }
+    colorCache.set(value, result);
+    return result;
+  }
+
+  function isNeutral({ r, g, b }) {
+    return Math.max(r, g, b) - Math.min(r, g, b) <= 24;
+  }
+
+  function brightness({ r, g, b }) {
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+
+  function normalizeElement(el) {
+    if (el === root || el.matches('svg, svg *, img, video, canvas, picture, iframe, object, embed, #calmx-root')) return;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || !el.getClientRects().length) return;
+    const dark = root.dataset.calmxMode === 'dark';
+
+    if (!el.hasAttribute('data-calmx-bg')) {
+      const bg = parseColor(style.backgroundColor);
+      if (bg && bg.a >= 0.95 && isNeutral(bg)) {
+        const level = brightness(bg);
+        if (dark) el.dataset.calmxBg = level > 0.72 ? 'base' : level > 0.12 ? 'raised' : 'base';
+        else if (level > 0.92) el.dataset.calmxBg = 'base';
+        else if (level > 0.72) el.dataset.calmxBg = 'muted';
+      }
+    }
+
+    if (!el.hasAttribute('data-calmx-fg')) {
+      const fg = parseColor(style.color);
+      if (fg && isNeutral(fg)) {
+        const level = brightness(fg);
+        if (dark) el.dataset.calmxFg = level > 0.72 ? 'primary' : level > 0.28 ? 'secondary' : 'primary';
+        else if (level < 0.28) el.dataset.calmxFg = 'primary';
+        else if (level < 0.72) el.dataset.calmxFg = 'secondary';
+      }
+    }
+
+    if (!el.hasAttribute('data-calmx-border') && parseFloat(style.borderTopWidth) > 0) {
+      const border = parseColor(style.borderTopColor);
+      if (border && border.a > 0 && isNeutral(border)) el.dataset.calmxBorder = 'neutral';
+    }
+  }
+
+  function ensureShadowTheme(shadowRoot) {
+    if (shadowRoot.getElementById('calmx-shadow-theme')) return;
+    const style = document.createElement('style');
+    style.id = 'calmx-shadow-theme';
+    style.textContent = SHADOW_THEME_CSS;
+    shadowRoot.append(style);
+  }
+
+  function observeShadowRoot(shadowRoot) {
+    if (shadowObservers.has(shadowRoot)) return;
+    const observer = new MutationObserver((muts) => {
+      for (const m of muts) {
+        if (m.type === 'childList') {
+          for (const n of m.addedNodes) queueColorScan(n);
+        } else if (m.type === 'attributes') queueColorScan(m.target);
+      }
+    });
+    observer.observe(shadowRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    shadowObservers.set(shadowRoot, observer);
+  }
+
+  function normalizeTree(node) {
+    if (!root.dataset.calmxMode || !node) return;
+    if (node.nodeType === Node.ELEMENT_NODE) normalizeElement(node);
+    if (!node.querySelectorAll) return;
+    for (const el of node.querySelectorAll('*')) {
+      normalizeElement(el);
+      if (el.shadowRoot && el.id !== 'calmx-root') {
+        ensureShadowTheme(el.shadowRoot);
+        observeShadowRoot(el.shadowRoot);
+        normalizeTree(el.shadowRoot);
+      }
+    }
+  }
+
+  function resetTree(node) {
+    if (!node) return;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      node.removeAttribute('data-calmx-bg');
+      node.removeAttribute('data-calmx-fg');
+      node.removeAttribute('data-calmx-border');
+    }
+    if (!node.querySelectorAll) return;
+    for (const el of node.querySelectorAll('*')) {
+      el.removeAttribute('data-calmx-bg');
+      el.removeAttribute('data-calmx-fg');
+      el.removeAttribute('data-calmx-border');
+      if (el.shadowRoot && el.id !== 'calmx-root') {
+        el.shadowRoot.getElementById('calmx-shadow-theme')?.remove();
+        resetTree(el.shadowRoot);
+      }
+    }
+  }
+
+  function resetColorNormalization() {
+    resetTree(document.body);
+  }
+
+  function flushColorScans() {
+    colorQueued = false;
+    const full = colorFullPending;
+    const batch = [...colorPending];
+    colorFullPending = false;
+    colorPending.clear();
+    if (!root.dataset.calmxMode) return;
+    if (full) resetColorNormalization();
+    if (full && document.body) normalizeTree(document.body);
+    else for (const el of batch) if (el.isConnected) normalizeTree(el);
+  }
+
+  function queueColorScan(node, full = false) {
+    if (full) colorFullPending = true;
+    else if (node?.nodeType === Node.ELEMENT_NODE || node?.nodeType === Node.DOCUMENT_FRAGMENT_NODE) colorPending.add(node);
+    if (colorQueued) return;
+    colorQueued = true;
+    if (window.requestIdleCallback) window.requestIdleCallback(flushColorScans, { timeout: 500 });
+    else setTimeout(flushColorScans, 0);
+  }
+
+  function queueRouteColorScan() {
+    if (!document.body || !root.dataset.calmxMode) return;
+    queueColorScan(document.body, true);
+    setTimeout(() => queueColorScan(document.body, true), 350);
+  }
+
   // ---------------------------------------------------------------- settings → <html>
   function apply() {
     const cls = [];
@@ -23,6 +256,7 @@
     root.style.setProperty('--calmx-glyph', JSON.stringify(GLYPHS[S.bell.glyph] ?? GLYPHS.circle));
 
     const t = THEMES[S.theme];
+    syncXTheme(t?.mode);
     if (t && t.mode) {
       root.dataset.calmxTheme = S.theme;
       root.dataset.calmxMode = t.mode;
@@ -45,7 +279,15 @@
     else root.style.removeProperty('--x-font-scale');
 
     fixTitle();
-    if (document.body) scan(document.body);
+    if (document.body) {
+      scan(document.body);
+      const colorTheme = t?.mode ? `${S.theme}:${t.mode}` : '';
+      if (colorTheme !== lastColorTheme) {
+        lastColorTheme = colorTheme;
+        resetColorNormalization();
+        if (colorTheme) queueColorScan(document.body, true);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- metrics
@@ -290,6 +532,11 @@
     const now = performance.now();
     if (now - lastGlobal > 250) {
       lastGlobal = now;
+      const path = location.pathname + location.search;
+      if (path !== lastColorPath) {
+        lastColorPath = path;
+        if (document.body && root.dataset.calmxMode) queueRouteColorScan();
+      }
       fixTitle(); scanLinks(); scanInterface(); autoTabs(); if (document.body) placeLauncher();
     } else if (!queued) { queued = true; setTimeout(flush, 260); }
   }
@@ -305,20 +552,34 @@
         if (el && /calmx-m-/.test(el.className) && !/\d/.test(el.textContent)) el.className = el.className.replace(/\s*calmx-m-\w+/g, '');
         queue(m.target);
       } else if (m.type === 'childList') {
-        for (const n of m.addedNodes) queue(n);
+        for (const n of m.addedNodes) { queue(n); queueColorScan(n); }
         if (m.target.nodeName === 'TITLE' || m.target.nodeName === 'HEAD') queue(null);
+      } else if (m.type === 'attributes' && ['class', 'style', 'hidden'].includes(m.attributeName)) {
+        queueColorScan(m.target);
+      } else if (m.type === 'attributes' && m.target === root && m.attributeName === 'data-theme') {
+        const t = THEMES[S.theme];
+        if (t?.mode) { syncXTheme(t.mode); queueRouteColorScan(); }
+        queue(null);
       } else queue(null);
     }
   });
 
   function start() {
     scan(document.body);
-    obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'data-calmx-count'] });
+    obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'data-calmx-count', 'data-theme', 'class', 'style', 'hidden'] });
+    if (root.dataset.calmxMode) queueRouteColorScan();
     queue(null);
   }
+  window.addEventListener('load', () => {
+    if (root.dataset.calmxMode) queueRouteColorScan();
+  }, { once: true });
   apply(); // defaults immediately, before storage answers
-  chrome.storage.sync.get(null, (stored) => { S = merge(DEFAULTS, stored || {}); apply(); });
-  chrome.storage.onChanged.addListener(() => {
+  chrome.storage.local.get(NATIVE_THEME_KEY, (stored) => {
+    nativeThemePreference = stored[NATIVE_THEME_KEY] || null;
+    chrome.storage.sync.get(null, (settings) => { S = merge(DEFAULTS, settings || {}); apply(); });
+  });
+  chrome.storage.onChanged.addListener((_changes, area) => {
+    if (area !== 'sync') return;
     chrome.storage.sync.get(null, (stored) => { S = merge(DEFAULTS, stored || {}); apply(); });
   });
 

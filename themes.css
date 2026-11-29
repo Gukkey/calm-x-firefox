@@ -9,6 +9,36 @@
 :root[data-calmx-mode],
 :root[data-calmx-mode] body { background: var(--c-bg) !important; color: var(--c-fg); }
 
+/* Global normalization for X's generated neutral component colors. */
+:root[data-calmx-mode] [data-calmx-bg="base"] {
+  background-color: var(--c-bg) !important;
+}
+:root[data-calmx-mode] [data-calmx-bg="raised"] {
+  background-color: color-mix(in srgb, var(--c-fg) 6%, var(--c-bg)) !important;
+}
+:root[data-calmx-mode] [data-calmx-bg="muted"] {
+  background-color: color-mix(in srgb, var(--c-fg) 10%, var(--c-bg)) !important;
+}
+:root[data-calmx-mode] [data-calmx-fg="primary"] {
+  color: var(--c-fg) !important;
+}
+:root[data-calmx-mode] [data-calmx-fg="secondary"] {
+  color: color-mix(in srgb, var(--c-fg) 68%, var(--c-bg)) !important;
+}
+:root[data-calmx-mode] [data-calmx-border="neutral"] {
+  border-color: color-mix(in srgb, var(--c-fg) 14%, var(--c-bg)) !important;
+}
+
+/* Chat uses a local token namespace for its accent and controls. */
+:root[data-calmx-mode] [style*="--chat-accent"] {
+  --chat-accent: var(--c-accent) !important;
+  --chat-creator-bubble: var(--c-accent) !important;
+  --color-brand: var(--c-accent) !important;
+  --ring: var(--c-accent) !important;
+  --accent: color-mix(in srgb, var(--c-accent) 18%, var(--c-bg)) !important;
+  --accent-foreground: var(--c-fg) !important;
+}
+
 /* Everything takes the theme font except icons */
 :root[data-calmx-mode] body,
 /* :where() keeps this at low specificity so the heading rule below can override it */
